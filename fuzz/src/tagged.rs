@@ -74,18 +74,25 @@ pub trait Case:
     /// Panics when `self` violates an invariant the decoder promises.
     fn assert_invariants(&self);
 
-    /// True when other encodings decode to `self`, so the canonical-encoding
-    /// oracles do not apply. `ark-ec` 0.6 ignores the coordinates of a
-    /// short Weierstrass point whose infinity flag is set, in both compressed
-    /// and uncompressed form (`short_weierstrass/mod.rs:166` and `:184`).
-    fn has_malleable_encoding(&self) -> bool {
-        false
+    /// True when the value bytes `input` are an accepted encoding of `self`
+    /// whose canonical encoding is `canonical`. Defaults to equality.
+    fn same_value_bytes(&self, canonical: &[u8], input: &[u8]) -> bool {
+        canonical == input
     }
 }
 
 impl Case for Point {
-    fn has_malleable_encoding(&self) -> bool {
-        self.0.is_zero()
+    /// `ark-ec` 0.6 ignores the coordinate bytes of a short Weierstrass point
+    /// whose infinity flag is set, in compressed and uncompressed form
+    /// (`short_weierstrass/mod.rs:166` and `:184`). For the identity, only the
+    /// 31 low coordinate bytes of a 32-byte compressed encoding and the
+    /// coordinate bits of the flag byte may differ from the canonical form.
+    fn same_value_bytes(&self, canonical: &[u8], input: &[u8]) -> bool {
+        if !self.0.is_zero() {
+            return canonical == input;
+        }
+        const FLAGS: u8 = 0xc0;
+        input.len() == 32 && canonical.len() == 32 && input[31] & FLAGS == canonical[31] & FLAGS
     }
 
     fn assert_invariants(&self) {
@@ -136,52 +143,66 @@ pub fn run(data: &[u8]) {
     }
 }
 
-/// Text and JSON decoding of `text` as a `T`. Accepted text equals the
-/// display of the decoded value.
+/// Text and JSON decoding of `text` as a `T`. The raw text and its JSON string
+/// literal decode to the same value or both fail. Accepted text is the display
+/// of its parsed `TaggedBase64`, whose value bytes match the re-encoding.
 fn check_text<T: Case>(text: &str) {
-    if let Ok(value) = T::from_str(text) {
-        value.assert_invariants();
-        assert_valid(&TaggedBase64::parse(text).unwrap());
-        if !value.has_malleable_encoding() {
-            assert_eq!(value.to_string(), text, "{} text not canonical", T::tag());
-            assert_eq!(serde_json::to_string(&value).unwrap(), quote(text));
-        }
+    let from_str = T::from_str(text).ok();
+    let literal = serde_json::to_string(text).unwrap();
+    assert_eq!(
+        from_str,
+        serde_json::from_str::<T>(&literal).ok(),
+        "{} FromStr and JSON string literal disagree",
+        T::tag()
+    );
+    if let Some(value) = &from_str {
+        let tb = TaggedBase64::parse(text).unwrap();
+        assert_valid(&tb);
+        assert_eq!(tb.to_string(), text, "{} text not canonical", T::tag());
+        assert_eq!(serde_json::to_string(&tb).unwrap(), literal);
+        assert_encoding(&tb, value);
     }
     if let Ok(value) = serde_json::from_str::<T>(text) {
-        value.assert_invariants();
-        if !value.has_malleable_encoding() {
-            let inner = serde_json::from_str::<String>(text).unwrap();
-            assert_eq!(value.to_string(), inner, "{} json not canonical", T::tag());
-        }
+        let inner = serde_json::from_str::<String>(text).unwrap();
+        let tb = TaggedBase64::parse(&inner).unwrap();
+        assert_eq!(tb.to_string(), inner, "{} json not canonical", T::tag());
+        assert_encoding(&tb, &value);
     }
 }
 
-/// JSON string literal of `text`.
-fn quote(text: &str) -> String {
-    serde_json::to_string(text).unwrap()
-}
-
-/// Bincode decoding of `data` as a `T`. Accepted input equals the re-encoding.
+/// Bincode decoding of `data` as a `T`. Accepted input is the bincode framing
+/// of its `TaggedBase64`, whose value bytes match the re-encoding.
 fn check_bincode<T: Case>(data: &[u8]) {
     if let Ok(value) = bincode_options().deserialize::<T>(data) {
-        value.assert_invariants();
-        if !value.has_malleable_encoding() {
-            let encoded = bincode_options().serialize(&value).unwrap();
-            assert_eq!(encoded, data, "{} bincode not canonical", T::tag());
-        }
+        let tb = bincode_options().deserialize::<TaggedBase64>(data).unwrap();
+        let framing = bincode_options().serialize(&tb).unwrap();
+        assert_eq!(framing, data, "{} bincode not canonical", T::tag());
+        assert_encoding(&tb, &value);
     }
 }
 
-/// Conversion of `tb` into a `T`. Acceptance requires a matching tag and the
-/// value bytes must equal the re-encoding of the decoded value.
+/// Conversion of `tb` into a `T`. Acceptance requires a matching tag and value
+/// bytes matching the re-encoding of the decoded value.
 fn check_raw<T: Case>(tb: &TaggedBase64) {
     if let Ok(value) = T::try_from(tb) {
-        value.assert_invariants();
-        assert_eq!(tb.tag(), T::tag(), "tag mismatch accepted");
-        if !value.has_malleable_encoding() {
-            assert_eq!(&value.into(), tb, "{} value not canonical", T::tag());
-        }
+        assert_encoding(tb, &value);
     }
+}
+
+/// Checks the invariants of `value` and that `input`, the `TaggedBase64` it was
+/// decoded from, has the tag of `T` and value bytes accepted by
+/// [`Case::same_value_bytes`], so trailing bytes are never accepted.
+fn assert_encoding<T: Case>(input: &TaggedBase64, value: &T) {
+    value.assert_invariants();
+    let canonical: TaggedBase64 = value.clone().into();
+    assert_eq!(input.tag(), T::tag(), "tag mismatch accepted");
+    assert!(
+        value.same_value_bytes(&canonical.value(), &input.value()),
+        "{} value not canonical: input {:?}, canonical {:?}",
+        T::tag(),
+        input.value(),
+        canonical.value()
+    );
 }
 
 #[cfg(test)]
@@ -193,8 +214,8 @@ mod tests {
         crate::replay_seeds("tagged", run);
     }
 
-    /// Documents the `ark-ec` behaviour behind [`Case::has_malleable_encoding`]:
-    /// compressed infinity with arbitrary x bytes decodes. Remove the
+    /// Documents the `ark-ec` behaviour behind [`Case::same_value_bytes`]:
+    /// compressed infinity with arbitrary x bytes decodes. Narrow or remove the
     /// exemption when this test fails.
     #[test]
     fn compressed_infinity_ignores_x_bytes() {
@@ -204,8 +225,28 @@ mod tests {
         bytes[15] = 0xf1;
         let malleated = TaggedBase64::new("G1", &bytes).unwrap();
         let point = Point::try_from(&canonical).unwrap();
-        assert!(point.has_malleable_encoding());
         assert_eq!(Point::try_from(&malleated).unwrap(), point);
+        assert!(point.same_value_bytes(&canonical.value(), &malleated.value()));
+    }
+
+    /// The infinity exemption covers coordinate bytes only: trailing bytes
+    /// fail the conversion and the oracle, as does a missing infinity flag.
+    #[test]
+    fn infinity_exemption_rejects_trailing_bytes() {
+        let mut bytes = [0u8; 32];
+        bytes[31] = 0x40;
+        let canonical = TaggedBase64::new("G1", &bytes).unwrap();
+        let point = Point::try_from(&canonical).unwrap();
+
+        let trailing = [&bytes[..], &[0u8]].concat();
+        let tb = TaggedBase64::new("G1", &trailing).unwrap();
+        assert!(Point::try_from(&tb).is_err());
+        assert!(!point.same_value_bytes(&canonical.value(), &trailing));
+
+        let truncated = &bytes[..31];
+        assert!(!point.same_value_bytes(&canonical.value(), truncated));
+        bytes[31] = 0;
+        assert!(!point.same_value_bytes(&canonical.value(), &bytes));
     }
 
     /// Bytes after a canonical value must make the conversion fail.

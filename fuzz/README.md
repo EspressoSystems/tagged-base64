@@ -36,6 +36,8 @@ Run from the repository root. Sanitizer builds need a nightly toolchain.
 
 ## Known deviation
 
-The `tagged` and `structured` oracles skip the canonical-encoding comparison for a decoded `G1Affine` point at infinity.
 `ark-ec` 0.6 ignores the coordinates of a short Weierstrass point whose infinity flag is set, so many encodings decode to
-the same point. The unit test `compressed_infinity_ignores_x_bytes` in `fuzz/src/tagged.rs` fails when that changes.
+the identity point. The `tagged` and `structured` oracles still require the tag, the outer text, JSON and bincode round
+trip, no trailing bytes and a 32-byte value with the infinity flag. Only the coordinate bytes of an identity value are
+compared loosely (`Case::same_value_bytes` in `fuzz/src/tagged.rs`). The unit test `compressed_infinity_ignores_x_bytes`
+fails when `ark-ec` changes.

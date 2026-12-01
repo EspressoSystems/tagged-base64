@@ -114,66 +114,107 @@ pub fn binary() -> Vec<Seed> {
     seeds
 }
 
-/// All three entry-point inputs of `value`: text, bincode and raw value bytes.
+/// All entry-point inputs of `value`: text, JSON string literal, bincode and
+/// raw value bytes.
 fn tagged_inputs<T: Case>(name: &str, value: &T) -> Vec<Seed> {
-    let tb = value.clone().into();
-    let selector = |mode: Mode| mode as u8;
+    let tb: TaggedBase64 = value.clone().into();
     let tag_index = TAGS.iter().position(|t| *t == T::tag()).unwrap() as u8;
+    let text = value.to_string();
     vec![
         Seed {
             name: format!("{name}.text"),
-            bytes: [&[selector(Mode::Text)][..], value.to_string().as_bytes()].concat(),
+            bytes: [&[Mode::Text as u8][..], text.as_bytes()].concat(),
+        },
+        Seed {
+            name: format!("{name}.json"),
+            bytes: [&[Mode::Text as u8][..], &serde_json::to_vec(&text).unwrap()].concat(),
         },
         Seed {
             name: format!("{name}.bincode"),
             bytes: [
-                &[selector(Mode::Bincode)][..],
+                &[Mode::Bincode as u8][..],
                 &bincode_options().serialize(value).unwrap(),
             ]
             .concat(),
         },
         Seed {
             name: format!("{name}.raw"),
-            bytes: [&[selector(Mode::Raw), tag_index][..], &tb.value()].concat(),
+            bytes: [&[Mode::Raw as u8, tag_index][..], &tb.value()].concat(),
         },
     ]
 }
 
-/// Seeds for `tagged`: honest values of the three types, plus the same raw
-/// value under the wrong tag.
-pub fn tagged() -> Vec<Seed> {
-    let mut seeds = Vec::new();
+/// Honest `Point` values with their file-name stem.
+fn points() -> Vec<(String, Point)> {
     let generator = G1Affine::generator();
-    let points = [
+    [
         G1Affine::zero(),
         generator,
         (G1Projective::from(generator) * Fr::from(12345u64)).into_affine(),
-    ];
-    for (i, point) in points.into_iter().enumerate() {
-        seeds.extend(tagged_inputs(&format!("point{i}"), &Point(point)));
-    }
-    for len in SEED_LENS {
-        let blob = Blob {
-            scalar: Fr::from(len as u64 + 1),
-            data: pattern(len),
-        };
-        seeds.extend(tagged_inputs(&format!("blob_len{len}"), &blob));
-        let nested = Nested(vec![pattern(len), vec![], pattern(len / 2 + 1)]);
-        seeds.extend(tagged_inputs(&format!("nested_len{len}"), &nested));
-    }
-    seeds.push(Seed {
-        name: "empty_nested.raw".into(),
-        bytes: tagged_inputs("x", &Nested(vec![])).pop().unwrap().bytes,
-    });
-    // Valid blob bytes under the nested tag.
-    let blob = TaggedBase64::from(Blob {
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, point)| (format!("point{i}"), Point(point)))
+    .collect()
+}
+
+/// Honest `Blob` values with their file-name stem.
+fn blobs() -> Vec<(String, Blob)> {
+    SEED_LENS
+        .into_iter()
+        .map(|len| {
+            let scalar = Fr::from(len as u64 + 1);
+            (
+                format!("blob_len{len}"),
+                Blob {
+                    scalar,
+                    data: pattern(len),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Honest `Nested` values with their file-name stem.
+fn nesteds() -> Vec<(String, Nested)> {
+    let mut values: Vec<_> = SEED_LENS
+        .into_iter()
+        .map(|len| {
+            let inner = vec![pattern(len), vec![], pattern(len / 2 + 1)];
+            (format!("nested_len{len}"), Nested(inner))
+        })
+        .collect();
+    values.push(("nested_empty".into(), Nested(vec![])));
+    values
+}
+
+/// Valid blob bytes selected under the tag of no harness type.
+fn wrong_tag() -> Seed {
+    let blob: TaggedBase64 = Blob {
         scalar: Fr::from(1u64),
         data: pattern(32),
-    });
-    seeds.push(Seed {
+    }
+    .into();
+    Seed {
         name: "wrong_tag.raw".into(),
         bytes: [&[Mode::Raw as u8, 3][..], &blob.value()].concat(),
-    });
+    }
+}
+
+/// Seeds for `tagged`: honest values of the three types, plus valid blob bytes
+/// under the wrong tag.
+pub fn tagged() -> Vec<Seed> {
+    let mut seeds = Vec::new();
+    for (name, value) in points() {
+        seeds.extend(tagged_inputs(&name, &value));
+    }
+    for (name, value) in blobs() {
+        seeds.extend(tagged_inputs(&name, &value));
+    }
+    for (name, value) in nesteds() {
+        seeds.extend(tagged_inputs(&name, &value));
+    }
+    seeds.push(wrong_tag());
     seeds
 }
 
@@ -193,6 +234,7 @@ pub fn structured() -> Vec<Seed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ark_serialize::{CanonicalDeserialize, Compress, Validate};
 
     #[test]
     fn committed_seeds_are_current() {
@@ -213,5 +255,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Reads the committed seed `name` of `target`.
+    fn read(target: &str, name: &str) -> Vec<u8> {
+        fs::read(seed_dir(target).join(name)).unwrap_or_else(|e| panic!("{target}/{name}: {e}"))
+    }
+
+    /// Every honest `parse` and `binary` seed decodes to its source value
+    /// through its own entry point, so a decoder rejecting honest input fails.
+    #[test]
+    fn honest_tagged_base64_seeds_decode() {
+        for (name, tb) in honest() {
+            let text = String::from_utf8(read("parse", &format!("{name}.txt"))).unwrap();
+            assert_eq!(TaggedBase64::parse(&text).unwrap(), tb, "{name} parse");
+            assert_eq!(text.parse::<TaggedBase64>().unwrap(), tb, "{name} FromStr");
+            let json = read("parse", &format!("{name}.json"));
+            assert_eq!(serde_json::from_slice::<TaggedBase64>(&json).unwrap(), tb);
+
+            let canonical = read("binary", &format!("{name}.canonical"));
+            for validate in [Validate::Yes, Validate::No] {
+                let mut reader = &canonical[..];
+                let decoded =
+                    TaggedBase64::deserialize_with_mode(&mut reader, Compress::Yes, validate)
+                        .unwrap();
+                assert_eq!(
+                    decoded,
+                    tb,
+                    "{name} canonical, checked={}",
+                    validate == Validate::Yes
+                );
+                assert!(reader.is_empty(), "{name} canonical trailing bytes");
+            }
+            let bytes = read("binary", &format!("{name}.bincode"));
+            let decoded = bincode_options().deserialize::<TaggedBase64>(&bytes);
+            assert_eq!(decoded.unwrap(), tb, "{name} bincode");
+            let bytes = read("binary", &format!("{name}.postcard"));
+            assert_eq!(postcard::from_bytes::<TaggedBase64>(&bytes).unwrap(), tb);
+            let bytes = read("binary", &format!("{name}.cbor"));
+            assert_eq!(
+                ciborium::from_reader::<TaggedBase64, _>(&bytes[..]).unwrap(),
+                tb
+            );
+        }
+    }
+
+    /// Decodes the four committed seeds of `value` and compares to `value`.
+    fn assert_tagged_seeds_decode<T: Case>(name: &str, value: &T) {
+        let tag_name = |ext: &str| format!("{name}.{ext}");
+        let text = read("tagged", &tag_name("text"));
+        assert_eq!(text[0], Mode::Text as u8);
+        let text = std::str::from_utf8(&text[1..]).unwrap();
+        assert_eq!(&T::from_str(text).ok().unwrap(), value, "{name} FromStr");
+
+        let json = read("tagged", &tag_name("json"));
+        assert_eq!(json[0], Mode::Text as u8);
+        let decoded = serde_json::from_slice::<T>(&json[1..]).unwrap();
+        assert_eq!(&decoded, value, "{name} JSON");
+
+        let bytes = read("tagged", &tag_name("bincode"));
+        assert_eq!(bytes[0], Mode::Bincode as u8);
+        let decoded = bincode_options().deserialize::<T>(&bytes[1..]).unwrap();
+        assert_eq!(&decoded, value, "{name} bincode");
+
+        let raw = read("tagged", &tag_name("raw"));
+        assert_eq!(raw[0], Mode::Raw as u8);
+        let tb = TaggedBase64::new(TAGS[usize::from(raw[1])], &raw[2..]).unwrap();
+        assert_eq!(&T::try_from(&tb).ok().unwrap(), value, "{name} TryFrom");
+    }
+
+    /// Every honest `tagged` seed decodes to its source value in every entry
+    /// point, and the wrong-tag seed is rejected by every type.
+    #[test]
+    fn honest_tagged_seeds_decode() {
+        for (name, value) in points() {
+            assert_tagged_seeds_decode(&name, &value);
+        }
+        for (name, value) in blobs() {
+            assert_tagged_seeds_decode(&name, &value);
+        }
+        for (name, value) in nesteds() {
+            assert_tagged_seeds_decode(&name, &value);
+        }
+        let raw = read("tagged", "wrong_tag.raw");
+        let tb = TaggedBase64::new(TAGS[usize::from(raw[1])], &raw[2..]).unwrap();
+        assert!(Point::try_from(&tb).is_err());
+        assert!(Blob::try_from(&tb).is_err());
+        assert!(Nested::try_from(&tb).is_err());
     }
 }
