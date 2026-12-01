@@ -1,5 +1,9 @@
 name: Build
 
+permissions:
+  contents: read
+  id-token: write # Required for OIDC authentication
+
 on:
   push:
     branches:
@@ -33,9 +37,8 @@ jobs:
         run: cargo fmt -- --check
 
       - name: Clippy
-        uses: actions-rs-plus/clippy-check@v1
+        uses: actions-rs-plus/clippy-check@ca09b7b0955125d97749648eed836a9100ec25f4
         with:
-            token: ${{ github.token }}
             args: --workspace --all-features --all-targets -- -D warnings
 
   build:
@@ -135,9 +138,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
       - uses: katyo/publish-crates@v2
         with:
             # Only do an actual publish if this is a push to a release tag. Otherwise, do a dry run.
             dry-run: ${{ !(github.event_name == 'push' && github.ref_type == 'tag') }}
             ignore-unpublished-changes: true
-            registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+            registry-token: ${{ steps.auth.outputs.token }}
