@@ -151,14 +151,44 @@ pub const BASE64: GeneralPurpose = GeneralPurpose::new(&URL_SAFE, NO_PAD);
 /// covering the tag and the bytes.
 #[cfg_attr(all(target_arch = "wasm32", feature = "wasm-bindgen"), wasm_bindgen)]
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "ark-serialize",
-    derive(CanonicalSerialize, CanonicalDeserialize)
-)]
+#[cfg_attr(feature = "ark-serialize", derive(CanonicalSerialize))]
 pub struct TaggedBase64 {
     tag: String,
     value: Vec<u8>,
     checksum: u8,
+}
+
+#[cfg(feature = "ark-serialize")]
+impl Valid for TaggedBase64 {
+    /// Checks that the tag is safe and the checksum matches the tag and value.
+    fn check(&self) -> Result<(), SerializationError> {
+        if Self::is_safe_base64_tag(&self.tag)
+            && self.checksum == Self::calc_checksum(&self.tag, &self.value)
+        {
+            Ok(())
+        } else {
+            Err(SerializationError::InvalidData)
+        }
+    }
+}
+
+#[cfg(feature = "ark-serialize")]
+impl CanonicalDeserialize for TaggedBase64 {
+    fn deserialize_with_mode<R: Read>(
+        mut reader: R,
+        compress: Compress,
+        validate: Validate,
+    ) -> Result<Self, SerializationError> {
+        let tb64 = Self {
+            tag: String::deserialize_with_mode(&mut reader, compress, validate)?,
+            value: Vec::<u8>::deserialize_with_mode(&mut reader, compress, validate)?,
+            checksum: u8::deserialize_with_mode(&mut reader, compress, validate)?,
+        };
+        if validate == Validate::Yes {
+            tb64.check()?;
+        }
+        Ok(tb64)
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -198,10 +228,16 @@ impl<'a> Deserialize<'a> for TaggedBase64 {
             Self::from_str(&s).map_err(D::Error::custom)
         } else {
             // Otherwise, this is a binary format; deserialize bytes and then convert the bytes to
-            // TaggedBase64 using CanonicalDeserialize.
+            // TaggedBase64 using CanonicalDeserialize, verifying the checksum and rejecting
+            // trailing bytes.
             let bytes = <Vec<u8> as Deserialize>::deserialize(deserializer)?;
-            CanonicalDeserialize::deserialize_compressed_unchecked(bytes.as_slice())
-                .map_err(D::Error::custom)
+            let mut reader = bytes.as_slice();
+            let tb64 = <Self as CanonicalDeserialize>::deserialize_compressed(&mut reader)
+                .map_err(D::Error::custom)?;
+            if !reader.is_empty() {
+                return Err(D::Error::custom("trailing bytes after tagged base64"));
+            }
+            Ok(tb64)
         }
     }
 }

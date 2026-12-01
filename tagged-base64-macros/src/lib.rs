@@ -95,8 +95,14 @@ pub fn tagged(args: TokenStream, input: TokenStream) -> TokenStream {
             type Error = tagged_base64::Tb64Error;
             fn try_from(t: &tagged_base64::TaggedBase64) -> Result<Self, Self::Error> {
                 if t.tag() == <#name #ty_generics as tagged_base64::Tagged>::tag() {
-                    <Self as CanonicalDeserialize>::#deserialize_token(t.as_ref())
-                        .map_err(|_| tagged_base64::Tb64Error::InvalidData)
+                    let mut reader: &[::core::primitive::u8] = t.as_ref();
+                    let value = <Self as CanonicalDeserialize>::#deserialize_token(&mut reader)
+                        .map_err(|_| tagged_base64::Tb64Error::InvalidData)?;
+                    if reader.is_empty() {
+                        Ok(value)
+                    } else {
+                        Err(tagged_base64::Tb64Error::InvalidData)
+                    }
                 } else {
                     Err(tagged_base64::Tb64Error::InvalidTag)
                 }
