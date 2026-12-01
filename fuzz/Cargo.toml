@@ -1,0 +1,54 @@
+[package]
+name = "tagged-base64-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "binary"
+path = "fuzz_targets/binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tagged"
+path = "fuzz_targets/tagged.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "structured"
+path = "fuzz_targets/structured.rs"
+test = false
+doc = false
+bench = false
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+ark-bn254 = "0.6"
+ark-ec = "0.6"
+ark-ff = "0.6"
+ark-serialize = { version = "0.6", features = ["derive"] }
+ark-std = "0.6"
+bincode = "1.3"
+ciborium = "0.2"
+libfuzzer-sys = "0.4"
+postcard = { version = "1", features = ["use-std"] }
+serde = "1.0"
+serde_json = "1.0"
+tagged-base64 = { path = "../tagged-base64" }
+tagged-base64-macros = { path = "../tagged-base64-macros" }
