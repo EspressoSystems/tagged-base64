@@ -160,9 +160,11 @@ pub struct TaggedBase64 {
 
 #[cfg(feature = "ark-serialize")]
 impl Valid for TaggedBase64 {
-    /// Checks that the checksum matches the tag and value.
+    /// Checks that the tag is safe and the checksum matches the tag and value.
     fn check(&self) -> Result<(), SerializationError> {
-        if self.checksum == Self::calc_checksum(&self.tag, &self.value) {
+        if Self::is_safe_base64_tag(&self.tag)
+            && self.checksum == Self::calc_checksum(&self.tag, &self.value)
+        {
             Ok(())
         } else {
             Err(SerializationError::InvalidData)

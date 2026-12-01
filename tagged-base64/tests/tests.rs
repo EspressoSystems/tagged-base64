@@ -672,3 +672,60 @@ fn test_tagged_rejects_trailing_bytes_in_value() {
     assert!(serde_json::from_str::<Blob>(&format!("\"{padded}\"")).is_err());
     assert_eq!(Blob::try_from(&TaggedBase64::from(&b)).unwrap(), b);
 }
+
+/// Checksum as computed by the crate (CRC-8, poly 0x07, over tag then value, xor value length).
+fn checksum_for(tag: &str, value: &[u8]) -> u8 {
+    let crc = tag
+        .bytes()
+        .chain(value.iter().copied())
+        .fold(0u8, |mut crc, b| {
+            crc ^= b;
+            for _ in 0..8 {
+                crc = if crc & 0x80 != 0 {
+                    (crc << 1) ^ 0x07
+                } else {
+                    crc << 1
+                };
+            }
+            crc
+        });
+    crc ^ (value.len() as u8)
+}
+
+#[test]
+fn test_checksum_for_matches_crate() {
+    let t = TaggedBase64::new("TAG", &[1, 2, 3]).unwrap();
+    assert_eq!(checksum_for("TAG", &[1, 2, 3]), checksum_of(&t));
+}
+
+#[test]
+fn test_canonical_rejects_unsafe_tag() {
+    let bytes = canonical_tb64("A~B", &[1, 2, 3], checksum_for("A~B", &[1, 2, 3]));
+    assert!(TaggedBase64::deserialize_compressed(&bytes[..]).is_err());
+    assert!(TaggedBase64::deserialize_compressed_unchecked(&bytes[..]).is_ok());
+}
+
+#[test]
+fn test_serde_bincode_rejects_unsafe_tag() {
+    let bytes = canonical_tb64("A~B", &[1, 2, 3], checksum_for("A~B", &[1, 2, 3]));
+    assert!(bincode::deserialize::<TaggedBase64>(&bincode::serialize(&bytes).unwrap()).is_err());
+}
+
+mod shadowed_u8 {
+    use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+    use tagged_base64::tagged;
+
+    #[allow(non_camel_case_types, dead_code)]
+    struct u8;
+
+    #[tagged("X")]
+    #[derive(Clone, Debug, PartialEq, Eq, CanonicalSerialize, CanonicalDeserialize)]
+    struct Shadowed(::core::primitive::u32);
+
+    #[test]
+    fn test_tagged_with_shadowed_u8() {
+        let v = Shadowed(7);
+        let tb = tagged_base64::TaggedBase64::from(&v);
+        assert_eq!(Shadowed::try_from(&tb).unwrap(), v);
+    }
+}
