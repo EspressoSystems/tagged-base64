@@ -144,9 +144,12 @@ pub fn run(data: &[u8]) {
 }
 
 /// Text and JSON decoding of `text` as a `T`. The raw text and its JSON string
-/// literal decode to the same value or both fail. Accepted text is the display
-/// of its parsed `TaggedBase64`, whose value bytes match the re-encoding.
-fn check_text<T: Case>(text: &str) {
+/// literal decode to the same value or both fail. Accepted text has the
+/// canonical framing of the canonical encoding of the decoded value.
+fn check_text<T: Case>(text: &str)
+where
+    for<'a> TaggedBase64: From<&'a T>,
+{
     let from_str = T::from_str(text).ok();
     let literal = serde_json::to_string(text).unwrap();
     assert_eq!(
@@ -158,51 +161,98 @@ fn check_text<T: Case>(text: &str) {
     if let Some(value) = &from_str {
         let tb = TaggedBase64::parse(text).unwrap();
         assert_valid(&tb);
-        assert_eq!(tb.to_string(), text, "{} text not canonical", T::tag());
-        assert_eq!(serde_json::to_string(&tb).unwrap(), literal);
-        assert_encoding(&tb, value);
+        let canon = assert_encoding(&tb, value);
+        assert_text_framing(&canon, &tb, text);
     }
     if let Ok(value) = serde_json::from_str::<T>(text) {
         let inner = serde_json::from_str::<String>(text).unwrap();
         let tb = TaggedBase64::parse(&inner).unwrap();
-        assert_eq!(tb.to_string(), inner, "{} json not canonical", T::tag());
-        assert_encoding(&tb, &value);
+        let canon = assert_encoding(&tb, &value);
+        assert_text_framing(&canon, &tb, &inner);
     }
 }
 
-/// Bincode decoding of `data` as a `T`. Accepted input is the bincode framing
-/// of its `TaggedBase64`, whose value bytes match the re-encoding.
-fn check_bincode<T: Case>(data: &[u8]) {
+/// Bincode decoding of `data` as a `T`. Accepted input has the canonical
+/// bincode framing of the canonical encoding of the decoded value.
+fn check_bincode<T: Case>(data: &[u8])
+where
+    for<'a> TaggedBase64: From<&'a T>,
+{
     if let Ok(value) = bincode_options().deserialize::<T>(data) {
         let tb = bincode_options().deserialize::<TaggedBase64>(data).unwrap();
-        let framing = bincode_options().serialize(&tb).unwrap();
-        assert_eq!(framing, data, "{} bincode not canonical", T::tag());
-        assert_encoding(&tb, &value);
+        let canon = assert_encoding(&tb, &value);
+        let framed = with_value(&canon, &tb);
+        assert_eq!(
+            bincode_options().serialize(&framed).unwrap(),
+            data,
+            "{} bincode framing differs",
+            T::tag()
+        );
     }
 }
 
 /// Conversion of `tb` into a `T`. Acceptance requires a matching tag and value
 /// bytes matching the re-encoding of the decoded value.
-fn check_raw<T: Case>(tb: &TaggedBase64) {
+fn check_raw<T: Case>(tb: &TaggedBase64)
+where
+    for<'a> TaggedBase64: From<&'a T>,
+{
     if let Ok(value) = T::try_from(tb) {
         assert_encoding(tb, &value);
     }
 }
 
-/// Checks the invariants of `value` and that `input`, the `TaggedBase64` it was
-/// decoded from, has the tag of `T` and value bytes accepted by
-/// [`Case::same_value_bytes`], so trailing bytes are never accepted.
-fn assert_encoding<T: Case>(input: &TaggedBase64, value: &T) {
+/// `canon` with the value bytes of `input`, checksum recomputed.
+fn with_value(canon: &TaggedBase64, input: &TaggedBase64) -> TaggedBase64 {
+    let mut framed = canon.clone();
+    framed.set_value(&input.value());
+    framed
+}
+
+/// Panics unless `text`, the display of `input`, equals the canonical text
+/// framing: the display and the JSON string literal of `canon` with the value
+/// bytes of `input` substituted. Equal value bytes make this an exact match.
+fn assert_text_framing(canon: &TaggedBase64, input: &TaggedBase64, text: &str) {
+    let framed = with_value(canon, input);
+    assert_eq!(framed.to_string(), text, "text framing differs");
+    let literal = serde_json::to_string(text).unwrap();
+    assert_eq!(serde_json::to_string(&framed).unwrap(), literal);
+}
+
+/// Checks the invariants of `value` and compares its own serializers with its
+/// canonical encoding `TaggedBase64::from(&value)`: `Display`, JSON and
+/// bincode. Then requires that `input`, the `TaggedBase64` it was decoded
+/// from, has the tag of `T` and value bytes accepted by
+/// [`Case::same_value_bytes`], so trailing bytes are never accepted. Returns
+/// the canonical encoding.
+fn assert_encoding<T: Case>(input: &TaggedBase64, value: &T) -> TaggedBase64
+where
+    for<'a> TaggedBase64: From<&'a T>,
+{
     value.assert_invariants();
-    let canonical: TaggedBase64 = value.clone().into();
+    let canon = TaggedBase64::from(value);
+    assert_eq!(value.to_string(), canon.to_string(), "{} Display", T::tag());
+    assert_eq!(
+        serde_json::to_string(value).unwrap(),
+        serde_json::to_string(&canon.to_string()).unwrap(),
+        "{} JSON",
+        T::tag()
+    );
+    assert_eq!(
+        bincode_options().serialize(value).unwrap(),
+        bincode_options().serialize(&canon).unwrap(),
+        "{} bincode",
+        T::tag()
+    );
     assert_eq!(input.tag(), T::tag(), "tag mismatch accepted");
     assert!(
-        value.same_value_bytes(&canonical.value(), &input.value()),
+        value.same_value_bytes(&canon.value(), &input.value()),
         "{} value not canonical: input {:?}, canonical {:?}",
         T::tag(),
         input.value(),
-        canonical.value()
+        canon.value()
     );
+    canon
 }
 
 #[cfg(test)]
@@ -247,6 +297,40 @@ mod tests {
         assert!(!point.same_value_bytes(&canonical.value(), truncated));
         bytes[31] = 0;
         assert!(!point.same_value_bytes(&canonical.value(), &bytes));
+    }
+
+    /// Canonical encoding of a blob and its display.
+    fn sample() -> (TaggedBase64, String) {
+        let blob = Blob {
+            scalar: Fr::from(7u64),
+            data: vec![1, 2, 3],
+        };
+        let canon = TaggedBase64::from(&blob);
+        let text = blob.to_string();
+        assert_eq!(assert_encoding(&canon, &blob), canon);
+        (canon, text)
+    }
+
+    #[test]
+    fn text_framing_accepts_canonical_display() {
+        let (canon, text) = sample();
+        assert_text_framing(&canon, &canon, &text);
+    }
+
+    /// A display string with an altered tag is caught.
+    #[test]
+    #[should_panic(expected = "text framing differs")]
+    fn text_framing_rejects_altered_tag() {
+        let (canon, text) = sample();
+        assert_text_framing(&canon, &canon, &text.replacen("BLOB", "BLOC", 1));
+    }
+
+    /// A display string with a dropped character is caught.
+    #[test]
+    #[should_panic(expected = "text framing differs")]
+    fn text_framing_rejects_dropped_character() {
+        let (canon, text) = sample();
+        assert_text_framing(&canon, &canon, &text[..text.len() - 1]);
     }
 
     /// Bytes after a canonical value must make the conversion fail.
