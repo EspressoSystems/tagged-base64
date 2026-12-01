@@ -39,6 +39,7 @@ bench = false
 
 [dependencies]
 arbitrary = { version = "1", features = ["derive"] }
+ark-bls12-381 = "0.6"
 ark-bn254 = "0.6"
 ark-ec = "0.6"
 ark-ff = "0.6"

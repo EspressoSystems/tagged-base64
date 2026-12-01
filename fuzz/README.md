@@ -7,7 +7,7 @@ own workspace, so `cargo build` and `cargo test` at the repository root never co
 | ------------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `parse`      | bytes, lossy UTF-8, into `TaggedBase64::parse`, `FromStr` and JSON (raw and as a string literal) | no panic; `parse` and `FromStr` agree; accepted text equals `Display` of the value; safe tag, consistent checksum, `Display`/`parse` round trip                       |
 | `binary`     | bytes into `CanonicalDeserialize` (compressed and uncompressed, checked and unchecked), bincode, postcard and CBOR | no panic; checked accept re-serializes to the consumed bytes; bincode accept re-encodes to the input; every accept passes the `parse` oracle; unchecked accept differs from checked only in tag safety or checksum |
-| `tagged`     | first byte selects text, bincode, or a raw `TaggedBase64::new(tag, value)`; the rest is the payload; decoded as three `#[tagged]` types (checked compressed `G1Affine`, default-flag scalar plus `Vec<u8>`, nested `Vec<Vec<u8>>`) | no panic; accepted value re-encodes to the input (text, bincode, raw value bytes); checked point is on the curve and in the subgroup; a tag mismatch is rejected |
+| `tagged`     | first byte selects text, bincode, or a raw `TaggedBase64::new(tag, value)`; the rest is the payload; decoded as three `#[tagged]` types (checked compressed BN254 `G1Affine`, checked compressed BLS12-381 `G1Affine` (cofactor greater than one), default-flag scalar plus `Vec<u8>`, nested `Vec<Vec<u8>>`) | no panic; accepted value re-encodes to the input (text, bincode, raw value bytes); checked point is on the curve and in the subgroup; a tag mismatch is rejected |
 | `structured` | `arbitrary`-derived tag, value, checksum xor, trailing bytes and bit flips, built into text, canonical and bincode encodings | the three oracles above, starting from near-valid encodings                                                                                                             |
 
 ## Run
@@ -17,8 +17,8 @@ Run from the repository root. Sanitizer builds need a nightly toolchain.
 - Replay `fuzz/seeds/` and `fuzz/regressions/` on stable: `cargo test --manifest-path fuzz/Cargo.toml`
 - Regenerate `fuzz/seeds/`: `cargo run --manifest-path fuzz/Cargo.toml --example seed`
 - Fuzz one target for 60 s:
-  `mkdir -p fuzz/corpus/<target> && cargo +nightly fuzz run --fuzz-dir fuzz <target> fuzz/corpus/<target> fuzz/seeds/<target> -- -max_total_time=60 -rss_limit_mb=2048 -malloc_limit_mb=2048`
-- Replay one crash artifact with the fuzzer: `cargo +nightly fuzz run --fuzz-dir fuzz <target> <artifact>`
+  `mkdir -p fuzz/corpus/<target> && cargo +nightly fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu <target> fuzz/corpus/<target> fuzz/seeds/<target> -- -max_total_time=60 -rss_limit_mb=2048 -malloc_limit_mb=2048`
+- Replay one crash artifact with the fuzzer: `cargo +nightly fuzz run --fuzz-dir fuzz --target x86_64-unknown-linux-gnu <target> <artifact>`
 - Replay one input file on stable: `cargo run --manifest-path fuzz/Cargo.toml --example replay <target> <file>`
 
 - `fuzz/seeds/<target>/` is committed: honest encodings (tags of length 0, 3 and 8, value lengths 0, 1, 31, 32, 33, 1000)
