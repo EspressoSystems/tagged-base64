@@ -1,5 +1,7 @@
 # Tagged Base64
 
+Module docs can be found at docs.rs for both [tagged-base64](https://docs.rs/tagged-base64/) and [tagged-base64-macros](https://docs.rs/tagged-base64-macros/)
+
 *User-oriented format for binary data.* **Tagged Base64** is intended to be
 used in user interfaces including
 - URLs

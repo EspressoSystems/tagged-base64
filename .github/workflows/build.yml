@@ -91,30 +91,6 @@ jobs:
         run: wasm-pack test --headless --firefox
         working-directory: tagged-base64
 
-  docs:
-    runs-on: ubuntu-latest
-    env:
-        RUST_LOG: info
-    steps:
-      - uses: actions/checkout@v4
-        name: Checkout Repository
-
-      - uses: Swatinem/rust-cache@v2
-        name: Enable Rust Caching
-
-      - name: Generate Documentation
-        run: |
-          cargo doc --no-deps --lib --release --all-features
-          echo '<meta http-equiv="refresh" content="0; url=tagged_base64">' > target/doc/index.html
-
-      - name: Deploy Documentation
-        uses: peaceiris/actions-gh-pages@v4
-        if: ${{ github.ref == 'refs/heads/main' }}
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./target/doc
-          cname: tagged-base64.docs.espressosys.com
-
   semver-check:
     runs-on: ubuntu-latest
     steps:
