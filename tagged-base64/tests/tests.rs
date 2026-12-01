@@ -487,17 +487,18 @@ impl CanonicalSerialize for BlobCompressed {
 
 impl CanonicalDeserialize for BlobCompressed {
     fn deserialize_with_mode<R: Read>(
-        _reader: R,
+        mut reader: R,
         compress: Compress,
         validate: Validate,
     ) -> Result<Self, SerializationError> {
         if validate == Validate::Yes {
             unreachable!()
         } else {
-            match compress {
-                Compress::Yes => Ok(Self(vec![1])),
-                Compress::No => Ok(Self(vec![1, 2])),
-            }
+            // Consume the fixed bytes written by the mock serializer.
+            let mut bytes = [0u8; 2];
+            let len = if compress == Compress::Yes { 1 } else { 2 };
+            reader.read_exact(&mut bytes[..len])?;
+            Ok(Self(bytes[..len].to_vec()))
         }
     }
 }
@@ -615,4 +616,59 @@ fn test_compat() {
         "actual string {s} does not match expected {expected}"
     );
     assert_eq!(tb64, expected.parse().unwrap());
+}
+
+/// Canonical (compressed) encoding of a `TaggedBase64` with arbitrary checksum.
+fn canonical_tb64(tag: &str, value: &[u8], checksum: u8) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    tag.to_string().serialize_compressed(&mut bytes).unwrap();
+    value.to_vec().serialize_compressed(&mut bytes).unwrap();
+    checksum.serialize_compressed(&mut bytes).unwrap();
+    bytes
+}
+
+/// Checksum of a well-formed `TaggedBase64`, read from its canonical encoding.
+fn checksum_of(t: &TaggedBase64) -> u8 {
+    let mut bytes = Vec::new();
+    t.serialize_compressed(&mut bytes).unwrap();
+    *bytes.last().unwrap()
+}
+
+#[test]
+fn test_canonical_rejects_wrong_checksum() {
+    let t = TaggedBase64::new("T", &[1, 2, 3]).unwrap();
+    let bad = canonical_tb64("T", &[1, 2, 3], checksum_of(&t) ^ 0xff);
+    assert!(TaggedBase64::deserialize_compressed(&bad[..]).is_err());
+    assert!(TaggedBase64::deserialize_compressed_unchecked(&bad[..]).is_ok());
+
+    let good = canonical_tb64("T", &[1, 2, 3], checksum_of(&t));
+    assert_eq!(TaggedBase64::deserialize_compressed(&good[..]).unwrap(), t);
+}
+
+#[test]
+fn test_serde_bincode_rejects_wrong_checksum() {
+    let t = TaggedBase64::new("T", &[1, 2, 3]).unwrap();
+    let bad = canonical_tb64("T", &[1, 2, 3], checksum_of(&t) ^ 0xff);
+    assert!(bincode::deserialize::<TaggedBase64>(&bincode::serialize(&bad).unwrap()).is_err());
+}
+
+#[test]
+fn test_serde_bincode_rejects_trailing_bytes() {
+    let t = TaggedBase64::new("T", &[1, 2, 3]).unwrap();
+    let mut bytes = canonical_tb64("T", &[1, 2, 3], checksum_of(&t));
+    bytes.extend([0xde, 0xad]);
+    assert!(bincode::deserialize::<TaggedBase64>(&bincode::serialize(&bytes).unwrap()).is_err());
+}
+
+#[test]
+fn test_tagged_rejects_trailing_bytes_in_value() {
+    let b = Blob(vec![1, 2, 3]);
+    let mut value = Vec::new();
+    b.serialize_uncompressed(&mut value).unwrap();
+    value.extend([7, 7, 7]);
+    let padded = TaggedBase64::new("BLOB", &value).unwrap();
+    assert!(Blob::try_from(&padded).is_err());
+    assert!(padded.to_string().parse::<Blob>().is_err());
+    assert!(serde_json::from_str::<Blob>(&format!("\"{padded}\"")).is_err());
+    assert_eq!(Blob::try_from(&TaggedBase64::from(&b)).unwrap(), b);
 }
