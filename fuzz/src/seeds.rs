@@ -4,8 +4,9 @@
 use crate::{
     binary::bincode_options,
     seed_dir,
-    tagged::{Blob, Case, Mode, Nested, Point, TAGS},
+    tagged::{Blob, Case, CofactorPoint, Mode, Nested, Point, OTHER_TAG, TAGS},
 };
+use ark_bls12_381::{Fr as BlsFr, G1Affine as BlsG1Affine, G1Projective as BlsG1Projective};
 use ark_bn254::{Fr, G1Affine, G1Projective};
 use ark_ec::{AffineRepr, CurveGroup};
 use ark_serialize::CanonicalSerialize;
@@ -158,6 +159,21 @@ fn points() -> Vec<(String, Point)> {
     .collect()
 }
 
+/// Honest `CofactorPoint` values with their file-name stem: identity,
+/// generator and a multiple of it, all in the prime-order subgroup.
+fn cofactor_points() -> Vec<(String, CofactorPoint)> {
+    let generator = BlsG1Affine::generator();
+    [
+        BlsG1Affine::zero(),
+        generator,
+        (BlsG1Projective::from(generator) * BlsFr::from(12345u64)).into_affine(),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, point)| (format!("bls{i}"), CofactorPoint(point)))
+    .collect()
+}
+
 /// Honest `Blob` values with their file-name stem.
 fn blobs() -> Vec<(String, Blob)> {
     SEED_LENS
@@ -197,7 +213,7 @@ fn wrong_tag() -> Seed {
     .into();
     Seed {
         name: "wrong_tag.raw".into(),
-        bytes: [&[Mode::Raw as u8, 3][..], &blob.value()].concat(),
+        bytes: [&[Mode::Raw as u8, OTHER_TAG][..], &blob.value()].concat(),
     }
 }
 
@@ -206,6 +222,9 @@ fn wrong_tag() -> Seed {
 pub fn tagged() -> Vec<Seed> {
     let mut seeds = Vec::new();
     for (name, value) in points() {
+        seeds.extend(tagged_inputs(&name, &value));
+    }
+    for (name, value) in cofactor_points() {
         seeds.extend(tagged_inputs(&name, &value));
     }
     for (name, value) in blobs() {
@@ -274,18 +293,19 @@ mod tests {
             assert_eq!(serde_json::from_slice::<TaggedBase64>(&json).unwrap(), tb);
 
             let canonical = read("binary", &format!("{name}.canonical"));
-            for validate in [Validate::Yes, Validate::No] {
-                let mut reader = &canonical[..];
-                let decoded =
-                    TaggedBase64::deserialize_with_mode(&mut reader, Compress::Yes, validate)
-                        .unwrap();
-                assert_eq!(
-                    decoded,
-                    tb,
-                    "{name} canonical, checked={}",
-                    validate == Validate::Yes
-                );
-                assert!(reader.is_empty(), "{name} canonical trailing bytes");
+            for compress in [Compress::Yes, Compress::No] {
+                for validate in [Validate::Yes, Validate::No] {
+                    let mut reader = &canonical[..];
+                    let decoded =
+                        TaggedBase64::deserialize_with_mode(&mut reader, compress, validate)
+                            .unwrap();
+                    let mode = (compress == Compress::Yes, validate == Validate::Yes);
+                    assert_eq!(
+                        decoded, tb,
+                        "{name} canonical, (compressed, checked)={mode:?}"
+                    );
+                    assert!(reader.is_empty(), "{name} canonical trailing bytes");
+                }
             }
             let bytes = read("binary", &format!("{name}.bincode"));
             let decoded = bincode_options().deserialize::<TaggedBase64>(&bytes);
@@ -331,6 +351,9 @@ mod tests {
         for (name, value) in points() {
             assert_tagged_seeds_decode(&name, &value);
         }
+        for (name, value) in cofactor_points() {
+            assert_tagged_seeds_decode(&name, &value);
+        }
         for (name, value) in blobs() {
             assert_tagged_seeds_decode(&name, &value);
         }
@@ -340,6 +363,7 @@ mod tests {
         let raw = read("tagged", "wrong_tag.raw");
         let tb = TaggedBase64::new(TAGS[usize::from(raw[1])], &raw[2..]).unwrap();
         assert!(Point::try_from(&tb).is_err());
+        assert!(CofactorPoint::try_from(&tb).is_err());
         assert!(Blob::try_from(&tb).is_err());
         assert!(Nested::try_from(&tb).is_err());
     }
