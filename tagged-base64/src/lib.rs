@@ -179,9 +179,10 @@ impl CanonicalDeserialize for TaggedBase64 {
         compress: Compress,
         validate: Validate,
     ) -> Result<Self, SerializationError> {
+        let tag = read_bytes(&mut reader, compress, validate)?;
         let tb64 = Self {
-            tag: String::deserialize_with_mode(&mut reader, compress, validate)?,
-            value: Vec::<u8>::deserialize_with_mode(&mut reader, compress, validate)?,
+            tag: String::from_utf8(tag).map_err(|_| SerializationError::InvalidData)?,
+            value: read_bytes(&mut reader, compress, validate)?,
             checksum: u8::deserialize_with_mode(&mut reader, compress, validate)?,
         };
         if validate == Validate::Yes {
@@ -189,6 +190,30 @@ impl CanonicalDeserialize for TaggedBase64 {
         }
         Ok(tb64)
     }
+}
+
+/// Reads a byte string in the `Vec<u8>` layout, a u64 length and then the
+/// bytes, with one `read_exact` per block instead of one call per byte.
+///
+/// The buffer grows only as the bytes arrive, so a length larger than the
+/// input fails at the end of the input without allocating that length.
+#[cfg(feature = "ark-serialize")]
+fn read_bytes<R: Read>(
+    mut reader: R,
+    compress: Compress,
+    validate: Validate,
+) -> Result<Vec<u8>, SerializationError> {
+    const BLOCK: usize = 1 << 16;
+    let len: usize = u64::deserialize_with_mode(&mut reader, compress, validate)?
+        .try_into()
+        .map_err(|_| SerializationError::NotEnoughSpace)?;
+    let mut bytes = Vec::new();
+    while bytes.len() < len {
+        let start = bytes.len();
+        bytes.resize(start + (len - start).min(BLOCK), 0);
+        reader.read_exact(&mut bytes[start..])?;
+    }
+    Ok(bytes)
 }
 
 #[cfg(feature = "serde")]
