@@ -213,6 +213,70 @@ fn declared_lengths_beyond_the_input_are_bincode_errors() {
     }
 }
 
+/// ark 0.6's generic `Vec` decode converts the declared length to `i32`, so the
+/// reference rejects any length above `i32::MAX` with `NotEnoughSpace` before
+/// it reads a byte of the payload. The decoder must return the same error and
+/// leave the same bytes in the reader. Shorter lengths fail with an I/O error
+/// at the end of the input, and after an I/O error `read_exact` leaves the
+/// number of bytes read unspecified, so for those only the result is compared.
+#[test]
+fn lengths_above_i32_max_are_rejected_before_reading_like_the_reference() {
+    let tag = b"TAG";
+    let tail = value_bytes(100);
+    let not_enough_space = format!("{:?}", SerializationError::NotEnoughSpace);
+    for bad in [(1 << 31) - 1, 1 << 31, 1 << 32, 1 << 40, u64::MAX] {
+        let inputs = [
+            ("tag length", [&bad.to_le_bytes()[..], &tail].concat()),
+            (
+                "value length",
+                [
+                    &(tag.len() as u64).to_le_bytes()[..],
+                    tag,
+                    &bad.to_le_bytes(),
+                    &tail,
+                ]
+                .concat(),
+            ),
+        ];
+        for (what, input) in inputs {
+            for (compress, validate) in MODES {
+                let case = format!("{what} {bad} in {}", mode_name(compress, validate));
+                let ((actual, actual_left), (expected, expected_left)) =
+                    outcomes(&input, compress, validate);
+                assert_eq!(actual, expected, "{case}");
+                if bad > i32::MAX as u64 {
+                    assert_eq!(expected, Err(not_enough_space.clone()), "{case}: reference");
+                    assert_eq!(
+                        expected_left,
+                        tail.len(),
+                        "{case}: reference read the payload"
+                    );
+                    assert_eq!(actual_left, expected_left, "{case}: bytes left");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn bincode_rejects_a_frame_length_beyond_the_input() {
+    for tb in mutation_bases() {
+        let inner = encode(&tb);
+        let honest = inner.len() as u64;
+        for outer in [1 << 40, 1 << 62, u64::MAX, honest + 1] {
+            let framed = [&outer.to_le_bytes()[..], &inner].concat();
+            assert!(
+                bincode::deserialize::<TaggedBase64>(&framed).is_err(),
+                "{tb:?} in a frame of {outer} from slice"
+            );
+            assert!(
+                bincode::deserialize_from::<_, TaggedBase64>(&framed[..]).is_err(),
+                "{tb:?} in a frame of {outer} from reader"
+            );
+        }
+    }
+}
+
 // D. Binary serde behaviour.
 
 #[test]
@@ -375,6 +439,48 @@ fn reference_decode(
         },
         consumed,
     ))
+}
+
+/// The decoded fields, or the `Debug` form of the error, and the number of
+/// bytes left in the reader.
+type Outcome = (Result<Parts, String>, usize);
+
+/// Decodes `input` with `TaggedBase64` and with the reference, each from a
+/// `&mut &[u8]`. Returns the actual outcome, then the reference's.
+fn outcomes(input: &[u8], compress: Compress, validate: Validate) -> (Outcome, Outcome) {
+    let mut reader = input;
+    let actual =
+        TaggedBase64::deserialize_with_mode(&mut reader, compress, validate).map(|tb| parts(&tb));
+    let actual = (actual.map_err(|err| format!("{err:?}")), reader.len());
+    let mut reader = input;
+    let expected = reference_decode_from(&mut reader, compress, validate);
+    let expected = (expected.map_err(|err| format!("{err:?}")), reader.len());
+    (actual, expected)
+}
+
+/// The reference decoder on the caller's reader, so a test can see where it
+/// stopped after an error.
+fn reference_decode_from(
+    reader: &mut &[u8],
+    compress: Compress,
+    validate: Validate,
+) -> Result<Parts, SerializationError> {
+    let tag = String::deserialize_with_mode(&mut *reader, compress, validate)?;
+    let value = Vec::<u8>::deserialize_with_mode(&mut *reader, compress, validate)?;
+    let checksum = u8::deserialize_with_mode(&mut *reader, compress, validate)?;
+    if validate == Validate::Yes {
+        if !TaggedBase64::is_safe_base64_tag(&tag) {
+            return Err(SerializationError::InvalidData);
+        }
+        if checksum != checksum_of(&TaggedBase64::new(&tag, &value).unwrap()) {
+            return Err(SerializationError::InvalidData);
+        }
+    }
+    Ok(Parts {
+        tag,
+        value,
+        checksum,
+    })
 }
 
 /// Decodes `input` with `TaggedBase64` and returns the value and the number of
