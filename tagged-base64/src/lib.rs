@@ -195,8 +195,9 @@ impl CanonicalDeserialize for TaggedBase64 {
 /// Reads a byte string in the `Vec<u8>` layout, a u64 length and then the
 /// bytes, with one `read_exact` per block instead of one call per byte.
 ///
-/// The buffer grows only as the bytes arrive, so a length larger than the
-/// input fails at the end of the input without allocating that length.
+/// The buffer grows one block at a time as the bytes arrive, so a length
+/// larger than the input fails at the end of the input, with a capacity of at
+/// most twice the bytes read plus one block.
 #[cfg(feature = "ark-serialize")]
 fn read_bytes<R: Read>(
     mut reader: R,
@@ -204,9 +205,10 @@ fn read_bytes<R: Read>(
     validate: Validate,
 ) -> Result<Vec<u8>, SerializationError> {
     const BLOCK: usize = 1 << 16;
-    let len: usize = u64::deserialize_with_mode(&mut reader, compress, validate)?
-        .try_into()
-        .map_err(|_| SerializationError::NotEnoughSpace)?;
+    let len = u64::deserialize_with_mode(&mut reader, compress, validate)?;
+    // ark's generic `Vec` decode infers its length as `i32`, so it rejects a
+    // longer one before reading; keep that limit, so both accept the same input.
+    let len = i32::try_from(len).map_err(|_| SerializationError::NotEnoughSpace)? as usize;
     let mut bytes = Vec::new();
     while bytes.len() < len {
         let start = bytes.len();
