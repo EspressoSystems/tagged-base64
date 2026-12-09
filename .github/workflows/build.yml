@@ -37,7 +37,7 @@ jobs:
         run: cargo fmt -- --check
 
       - name: Clippy
-        uses: actions-rs-plus/clippy-check@ca09b7b0955125d97749648eed836a9100ec25f4
+        uses: actions-rs-plus/clippy-check@5d8ca47dc0a8ee2b2b9bb17c5a0a6615bc1972b0
         with:
             args: --workspace --all-features --all-targets -- -D warnings
 
